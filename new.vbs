@@ -1,0 +1,1 @@
+CreateObject("Wscript.Shell").Run "cmd /c python server.py", 0, False
