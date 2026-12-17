@@ -25,25 +25,40 @@ SESSIONS = {}
 SESSION_LOCK = threading.Lock()
 
 # Capture loop
-def capture_once():
-    with mss.mss() as sct:
-        # Assuming monitor 1 (index 1) is the target, adjust if needed
-        mon = sct.monitors[1] 
-        img = sct.grab(mon)
-        frame = Image.frombytes("RGB", img.size, img.bgra, "raw", "BGRX")
-        buf = io.BytesIO()
-        frame.save(buf, format="JPEG", quality=FRAME_QUALITY)
-        return buf.getvalue()
+def capture_once(sct):
+    """Grab the primary monitor using an existing mss instance."""
+    mon = sct.monitors[1]
+    img = sct.grab(mon)
+    frame = Image.frombytes("RGB", img.size, img.bgra, "raw", "BGRX")
+    buf = io.BytesIO()
+    frame.save(buf, format="JPEG", quality=FRAME_QUALITY)
+    return buf.getvalue()
 
 def capture_loop(interval=1.0 / max(1, FPS)):
+    sct = None
+    error_count = 0
     while True:
         try:
-            jpg = capture_once()
+            # Create / recreate the mss instance (keep it alive across frames)
+            if sct is None:
+                sct = mss.mss()
+                print(f"[capture] mss initialised – monitors: {sct.monitors}", flush=True)
+            jpg = capture_once(sct)
             LAST_FRAME["jpg"] = jpg
             LAST_FRAME["ts"] = time.time()
-        except Exception:
-            # Silently handle capture errors
-            pass 
+            error_count = 0          # reset on success
+        except Exception as e:
+            error_count += 1
+            if error_count <= 5 or error_count % 100 == 0:
+                print(f"[capture] ERROR #{error_count}: {e}", file=sys.stderr, flush=True)
+            # Tear down and retry with a fresh instance next iteration
+            try:
+                sct.close()
+            except Exception:
+                pass
+            sct = None
+            time.sleep(1)            # back off on error
+            continue
         time.sleep(interval)
 
 # SSE session queue helper
@@ -1306,7 +1321,8 @@ def capture():
     jpg = LAST_FRAME.get("jpg")
     if not jpg:
         try:
-            jpg = capture_once()
+            with mss.mss() as sct:
+                jpg = capture_once(sct)
         except Exception:
             return jsonify({"img": ""})
     return jsonify({"img": base64.b64encode(jpg).decode()})
